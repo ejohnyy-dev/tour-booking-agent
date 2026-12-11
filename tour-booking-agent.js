@@ -10,10 +10,13 @@ const playwright = require('playwright');
 const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
+const crypto = require('crypto');
 
 const CRM_BASE_URL = process.env.CRM_BASE_URL || 'http://localhost:3000';
 const CRM_API_KEY = process.env.CRM_API_KEY || '';
 const DEFAULT_TIMEZONE = process.env.TOUR_TIMEZONE || 'America/Chicago';
+// Shared secret callers (e.g. the CRM) must present to trigger lead actions.
+const TOUR_AGENT_API_KEY = process.env.TOUR_AGENT_API_KEY || '';
 
 function crmHeaders() {
   return CRM_API_KEY ? { Authorization: `Bearer ${CRM_API_KEY}` } : {};
@@ -22,6 +25,27 @@ function crmHeaders() {
 function normalizeLeadId(value) {
   const numeric = Number(value);
   return Number.isInteger(numeric) && numeric > 0 ? numeric : null;
+}
+
+function safeTokenEqual(provided, expected) {
+  const a = crypto.createHash('sha256').update(String(provided)).digest();
+  const b = crypto.createHash('sha256').update(String(expected)).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+// Rejects unauthenticated callers so arbitrary clients cannot act on leads
+// using the agent's privileged CRM credentials. Fails closed if unconfigured.
+function requireAgentAuth(req, res, next) {
+  if (!TOUR_AGENT_API_KEY) {
+    console.error('[TourAgent] TOUR_AGENT_API_KEY is not configured; rejecting request');
+    return res.status(503).json({ error: 'Service authentication not configured' });
+  }
+  const header = req.get('authorization') || '';
+  const match = /^Bearer\s+(.+)$/i.exec(header);
+  if (!match || !safeTokenEqual(match[1].trim(), TOUR_AGENT_API_KEY)) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+  return next();
 }
 
 function isHHMM(value) {
@@ -806,8 +830,12 @@ async function alertEricOfFailures(leadId, errors, httpClient = axios) {
 
 async function requestItineraryGeneration(leadId, date, options = {}) {
   const httpClient = options.httpClient || axios;
+  const safeLeadId = normalizeLeadId(leadId);
+  if (!safeLeadId) {
+    return { generated: false, reason: 'Invalid leadId' };
+  }
   try {
-    const response = await httpClient.post(`${CRM_BASE_URL}/api/internal/leads/${leadId}/itinerary`, {
+    const response = await httpClient.post(`${CRM_BASE_URL}/api/internal/leads/${encodeURIComponent(safeLeadId)}/itinerary`, {
       date,
       includeBackupProperties: true,
       sendDelivery: options.dryRun ? false : true,
@@ -829,7 +857,7 @@ function createApp() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
-  app.post('/api/book-tours', async (req, res) => {
+  app.post('/api/book-tours', requireAgentAuth, async (req, res) => {
     const validation = validateBookingRequest(req.body || {});
     if (!validation.ok) {
       return res.status(400).json({ error: 'Invalid booking request', details: validation.errors });

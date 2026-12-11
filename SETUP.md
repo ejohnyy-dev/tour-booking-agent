@@ -35,6 +35,10 @@ Create `.env` file:
 CRM_BASE_URL=http://localhost:3000
 CRM_API_KEY=<your-jwt-token>
 
+# Required: callers of POST /api/book-tours must send
+# "Authorization: Bearer <TOUR_AGENT_API_KEY>"
+TOUR_AGENT_API_KEY=<long-random-secret>
+
 # Server
 PORT=3001
 NODE_ENV=production
